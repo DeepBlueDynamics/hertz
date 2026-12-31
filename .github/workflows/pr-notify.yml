@@ -22,7 +22,6 @@ jobs:
         (github.event.action != 'closed' && !github.event.pull_request.draft)))
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    continue-on-error: true
     steps:
       - name: Send one Discord embed
         shell: bash
@@ -32,10 +31,13 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$DISCORD_BOT_TOKEN" || -z "$DISCORD_CHANNEL_ID" ]]; then
-            echo "::notice::Discord secrets unavailable. Skipping notification."
-            exit 0
+            echo "::error::Set DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID in Actions secrets."
+            exit 1
           fi
-          [[ "$DISCORD_CHANNEL_ID" =~ ^[0-9]+$ ]] || exit 1
+          if [[ ! "$DISCORD_CHANNEL_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::DISCORD_CHANNEL_ID must be numeric."
+            exit 1
+          fi
 
           # Accept a raw token or a copied Bot authorization value.
           token=$(printf '%s' "$DISCORD_BOT_TOKEN" | sed -E 's/^[[:space:]]+//;s/[[:space:]]+$//;s/^Bot[[:space:]]+//i')
@@ -64,8 +66,20 @@ jobs:
                color: (if $action == "merged" then 8421631 else 3447003 end)}
             end) | {allowed_mentions:{parse:[]}, embeds:[.]}
           ' "$GITHUB_EVENT_PATH")
-          curl --silent --show-error --fail --max-time 20 \
+          if ! status=$(curl --silent --show-error --write-out '%{http_code}' --max-time 20 \
             -H "Authorization: Bot $token" \
             -H "Content-Type: application/json" \
             --data-binary "$payload" --output /dev/null \
-            "https://discord.com/api/v10/channels/$DISCORD_CHANNEL_ID/messages"
+            "https://discord.com/api/v10/channels/$DISCORD_CHANNEL_ID/messages"); then
+            echo "::error::Could not reach Discord."
+            exit 1
+          fi
+          case "$status" in
+            2??) echo "Discord accepted the notification (HTTP $status)."; exit 0 ;;
+            401) echo "::error::Discord HTTP 401. Update DISCORD_BOT_TOKEN with the current token from the Discord app's Bot page." ;;
+            403) echo "::error::Discord HTTP 403. Check the bot's channel access, Send Messages and Embed Links permissions." ;;
+            404) echo "::error::Discord HTTP 404. Check DISCORD_CHANNEL_ID and bot access." ;;
+            429) echo "::error::Discord HTTP 429. Rate limited. Retry later." ;;
+            *) echo "::error::Discord returned HTTP $status." ;;
+          esac
+          exit 1
