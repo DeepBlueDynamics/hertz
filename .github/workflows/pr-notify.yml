@@ -37,6 +37,12 @@ jobs:
           fi
           [[ "$DISCORD_CHANNEL_ID" =~ ^[0-9]+$ ]] || exit 1
 
+          # Accept a raw token or a copied Bot authorization value.
+          token=$(printf '%s' "$DISCORD_BOT_TOKEN" | sed -E 's/^[[:space:]]+//;s/[[:space:]]+$//;s/^Bot[[:space:]]+//i')
+          if [[ -z "$token" || "$token" =~ [[:space:]] ]]; then
+            echo "::error::Expected one Discord bot token."
+            exit 1
+          fi
           payload=$(jq -c --arg event "$GITHUB_EVENT_NAME" '
             .repository.full_name as $repo |
             (if $event == "workflow_run" then
@@ -59,7 +65,7 @@ jobs:
             end) | {allowed_mentions:{parse:[]}, embeds:[.]}
           ' "$GITHUB_EVENT_PATH")
           curl --silent --show-error --fail --max-time 20 \
-            -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
+            -H "Authorization: Bot $token" \
             -H "Content-Type: application/json" \
             --data-binary "$payload" --output /dev/null \
             "https://discord.com/api/v10/channels/$DISCORD_CHANNEL_ID/messages"
