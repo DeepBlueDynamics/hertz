@@ -1,0 +1,65 @@
+name: Discord notifications
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, closed]
+  issues:
+    types: [opened, reopened, closed]
+  workflow_run:
+    workflows: [Release, Bump version and release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  notify:
+    # Never check out a PR or download artifacts from a triggering run.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       ((github.event.action == 'closed' && github.event.pull_request.merged) ||
+        (github.event.action != 'closed' && !github.event.pull_request.draft)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    continue-on-error: true
+    steps:
+      - name: Send one Discord embed
+        shell: bash
+        env:
+          DISCORD_CHANNEL_ID: ${{ secrets.DISCORD_CHANNEL_ID }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$DISCORD_BOT_TOKEN" || -z "$DISCORD_CHANNEL_ID" ]]; then
+            echo "::notice::Discord secrets unavailable. Skipping notification."
+            exit 0
+          fi
+          [[ "$DISCORD_CHANNEL_ID" =~ ^[0-9]+$ ]] || exit 1
+
+          payload=$(jq -c --arg event "$GITHUB_EVENT_NAME" '
+            .repository.full_name as $repo |
+            (if $event == "workflow_run" then
+              .workflow_run as $run |
+              {title: ($repo + " · " + $run.name + " · " + $run.conclusion),
+               url: $run.html_url,
+               description: ($run.head_branch + " · " + $run.head_sha[0:8]),
+               color: (if $run.conclusion == "success" then 3066993 else 15158332 end)}
+            elif $event == "workflow_dispatch" then
+              {title: ($repo + " · Discord test"), url: .repository.html_url,
+               description: "GitHub Actions notifications are connected.", color: 3066993}
+            else
+              (.pull_request // .issue) as $item |
+              (if .pull_request then "PR" else "Issue" end) as $kind |
+              (if .pull_request.merged then "merged" else (.action | gsub("_"; " ")) end) as $action |
+              {title: ($repo + " · " + $kind + " #" + ($item.number|tostring) + " " + $action),
+               url: $item.html_url, description: $item.title[0:500],
+               footer: {text: ("by " + .sender.login)},
+               color: (if $action == "merged" then 8421631 else 3447003 end)}
+            end) | {allowed_mentions:{parse:[]}, embeds:[.]}
+          ' "$GITHUB_EVENT_PATH")
+          curl --silent --show-error --fail --max-time 20 \
+            -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary "$payload" --output /dev/null \
+            "https://discord.com/api/v10/channels/$DISCORD_CHANNEL_ID/messages"
